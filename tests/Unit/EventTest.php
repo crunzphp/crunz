@@ -582,15 +582,22 @@ final class EventTest extends UnitTestCase
         ];
 
         yield 'different timezones' => [
-            static fn (): array => [
-                'now' => new \DateTimeImmutable(
-                    '12:00',
-                    new \DateTimeZone('Europe/Warsaw'),
-                ),
-                'fromDateTime' => '11:01',
-                'timeZone' => new \DateTimeZone('Europe/Lisbon'),
-                'expectedIsDue' => false,
-            ],
+            static function (): array {
+                $timeZone = new \DateTimeZone('Europe/Lisbon');
+
+                return [
+                    // 11:00 in Lisbon is 12:00 in Warsaw. Event::notYet() resolves
+                    // '11:01' on today's date in $timeZone, taken from the system
+                    // clock rather than the test clock, so "now" has to fall on that
+                    // date too. Built on Warsaw's date, it was a day ahead for the
+                    // hour each day between midnight in Warsaw and in Lisbon.
+                    'now' => (new \DateTimeImmutable('11:00', $timeZone))
+                        ->setTimezone(new \DateTimeZone('Europe/Warsaw')),
+                    'fromDateTime' => '11:01',
+                    'timeZone' => $timeZone,
+                    'expectedIsDue' => false,
+                ];
+            },
         ];
     }
 
@@ -614,15 +621,20 @@ final class EventTest extends UnitTestCase
         ];
 
         yield 'different timezones' => [
-            static fn (): array => [
-                'now' => new \DateTimeImmutable(
-                    '17:01',
-                    new \DateTimeZone('Europe/Lisbon'),
-                ),
-                'toDateTime' => '18:00',
-                'timeZone' => new \DateTimeZone('Europe/Warsaw'),
-                'expectedIsDue' => false,
-            ],
+            static function (): array {
+                $timeZone = new \DateTimeZone('Europe/Warsaw');
+
+                return [
+                    // 18:01 in Warsaw is 17:01 in Lisbon. Built on Warsaw's date,
+                    // which Event::past() resolves '18:00' on, for the same reason
+                    // as in fromTimeZoneProvider().
+                    'now' => (new \DateTimeImmutable('18:01', $timeZone))
+                        ->setTimezone(new \DateTimeZone('Europe/Lisbon')),
+                    'toDateTime' => '18:00',
+                    'timeZone' => $timeZone,
+                    'expectedIsDue' => false,
+                ];
+            },
         ];
     }
 
