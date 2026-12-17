@@ -172,10 +172,9 @@ class Event implements PingableInterface
     /** @var string[] */
     private array $wholeOutput = [];
     /**
-     * Optional sink invoked with each output chunk as it is produced, used to
-     * stream output in realtime instead of only after the process exits.
+     * Receives each chunk of output as the process produces it.
      *
-     * @var \Closure(string, string):void|null
+     * @var (\Closure(string, string): void)|null
      */
     private ?\Closure $realtimeCallback = null;
     /** @var Lock */
@@ -303,13 +302,12 @@ class Event implements PingableInterface
     }
 
     /**
-     * Register a sink that receives each output chunk as it is produced.
+     * Sets a callback that receives each chunk of output as the process
+     * produces it, with its type (Process::OUT or Process::ERR).
      *
-     * The sink is invoked from the process output callback with the Symfony
-     * Process output type ('out'/'err') and the chunk content, enabling
-     * realtime streaming of output while it is still being generated.
+     * @internal used by the event runner for the output_realtime option
      *
-     * @param \Closure(string, string):void|null $callback
+     * @param (\Closure(string, string): void)|null $callback
      */
     public function setRealtimeCallback(?\Closure $callback): void
     {

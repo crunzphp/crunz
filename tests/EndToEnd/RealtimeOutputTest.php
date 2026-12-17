@@ -76,7 +76,12 @@ final class RealtimeOutputTest extends EndToEndTestCase
     {
         $envBuilder = $this->createEnvironmentBuilder()
             ->addTask('RealtimeFileOutputTasks')
-            ->withConfig(['output_realtime' => true])
+            ->withConfig(
+                [
+                    'output_realtime' => true,
+                    'log_output' => true,
+                ]
+            )
         ;
         $environment = $envBuilder->createEnvironment();
         $logPath = $environment->rootDirectory() . DIRECTORY_SEPARATOR . 'realtime.log';
@@ -97,9 +102,10 @@ final class RealtimeOutputTest extends EndToEndTestCase
         // Both markers are present in the file once the task completes, and the
         // raw output is streamed (not wrapped in the framed log record).
         $contents = (string) \file_get_contents($logPath);
-        self::assertStringContainsString('FILE_FIRST', $contents);
-        self::assertStringContainsString('FILE_SECOND', $contents);
+        self::assertSame(1, \mb_substr_count($contents, 'FILE_FIRST'));
+        self::assertSame(1, \mb_substr_count($contents, 'FILE_SECOND'));
         self::assertStringNotContainsString('crunz.INFO', $contents);
+        self::assertStringNotContainsString('FILE_FIRST', $process->getOutput());
     }
 
     /**
@@ -134,8 +140,8 @@ final class RealtimeOutputTest extends EndToEndTestCase
 
     /**
      * Poll a log file while the process runs, returning true if we ever observe
-     * the first marker written to the file while the second is still absent —
-     * proving the file is written incrementally rather than only at the end.
+     * the first marker written to the file while the second is still absent,
+     * which proves the file is written incrementally rather than only at the end.
      */
     private function fileSawFirstMarkerBeforeSecond(string $logPath, Process $process): bool
     {

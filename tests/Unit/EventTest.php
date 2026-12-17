@@ -13,6 +13,7 @@ use Crunz\Tests\TestCase\UnitTestCase;
 use Symfony\Component\Lock\PersistingStoreInterface;
 use Symfony\Component\Lock\Store\PdoStore;
 use Symfony\Component\Lock\Store\SemaphoreStore;
+use Symfony\Component\Process\Process;
 
 final class EventTest extends UnitTestCase
 {
@@ -405,13 +406,15 @@ final class EventTest extends UnitTestCase
     /** @test */
     public function realtime_callback_receives_output_as_it_is_produced(): void
     {
-        $command = "php -r \"echo 'Realtime output';\"";
+        $command = "php -r \"echo 'OUT_CHUNK'; fwrite(STDERR, 'ERR_CHUNK');\"";
         $event = new Event(\uniqid('c', true), $command);
 
         $collected = '';
+        $typedChunks = '';
         $event->setRealtimeCallback(
-            static function (string $type, string $content) use (&$collected): void {
+            static function (string $type, string $content) use (&$collected, &$typedChunks): void {
                 $collected .= $content;
+                $typedChunks .= "[{$type}]{$content}";
             }
         );
 
@@ -422,7 +425,8 @@ final class EventTest extends UnitTestCase
             \usleep(20000); // wait 20 ms
         }
 
-        self::assertStringContainsString('Realtime output', $collected);
+        self::assertStringContainsString('[' . Process::OUT . ']OUT_CHUNK', $typedChunks);
+        self::assertStringContainsString('[' . Process::ERR . ']ERR_CHUNK', $typedChunks);
         // The callback must observe exactly the same bytes that populate the
         // in-memory buffer, so streaming and buffering never diverge.
         self::assertSame($event->wholeOutput(), $collected);

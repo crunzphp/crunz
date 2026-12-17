@@ -61,10 +61,7 @@ class Definition implements ConfigurationInterface
 
                 ->booleanNode('output_realtime')
                     ->defaultFalse()
-                    ->info(
-                        'Stream task output to the console as it is produced'
-                        . ' instead of only after the task finishes.' . PHP_EOL
-                    )
+                    ->info('Write task output while the task runs, instead of when it finishes' . PHP_EOL)
                 ->end()
 
                 ->scalarNode('output_log_file')

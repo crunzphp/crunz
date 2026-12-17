@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Added
 
-- [crunzphp#83] Add `output_realtime` config option to stream task output to its destination (log file or console) as it is produced instead of only after the task finishes
+- [crunzphp#131] Add the `output_realtime` option, which writes task output while the task runs
 
 ## [v3.7.0] - 2024-08-12
 
@@ -560,7 +560,7 @@ In `v2` this will result in exception.
 [crunzphp#77]: https://github.com/crunzphp/crunz/pull/77
 [crunzphp#78]: https://github.com/crunzphp/crunz/pull/78
 [crunzphp#79]: https://github.com/crunzphp/crunz/pull/79
-[crunzphp#83]: https://github.com/crunzphp/crunz/issues/83
+[crunzphp#131]: https://github.com/crunzphp/crunz/pull/131
 [v1.5.1]: https://github.com/crunzphp/crunz/compare/v1.5.0...v1.5.1
 [v1.6.0]: https://github.com/crunzphp/crunz/compare/v1.5.1...v1.6.0
 [v1.6.1]: https://github.com/crunzphp/crunz/compare/v1.6.0...v1.6.1

@@ -6,11 +6,12 @@ namespace Crunz;
 
 use Crunz\Application\Service\ConfigurationInterface;
 use Crunz\HttpClient\HttpClientInterface;
+use Crunz\Infrastructure\Psr\Logger\PsrStreamLoggerFactory;
 use Crunz\Logger\ConsoleLoggerInterface;
 use Crunz\Logger\Logger;
 use Crunz\Logger\LoggerFactory;
+use Crunz\Output\RealtimeOutput;
 use Crunz\Pinger\PingableInterface;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Process\Process as SymfonyProcess;
 
@@ -22,13 +23,12 @@ class EventRunner
     protected $logger;
     private ?OutputInterface $output = null;
     /**
-     * Open stream handles used to stream realtime output to a file/stream
-     * destination, keyed by the event's object id. Closed once the event is
-     * handled.
+     * Where each running event's output is written while the task runs, keyed
+     * by the event's object id. Empty unless output_realtime is on.
      *
-     * @var array<int,resource>
+     * @var array<int,RealtimeOutput>
      */
-    private array $realtimeStreams = [];
+    private array $realtimeOutputs = [];
 
     public function __construct(
         protected Invoker $invoker,
@@ -85,20 +85,24 @@ class EventRunner
             $event->logger = $this->loggerFactory->createEvent($event->output);
         }
 
-        // When realtime output is enabled, stream the task's output to its
-        // resolved destination (per-event file, global log file, or the console)
-        // as it is produced instead of only after the process exits.
-        if ($this->realtimeOutputEnabled()) {
-            $event->setRealtimeCallback($this->createRealtimeCallback($event));
-        }
-
         $this->consoleLogger
             ->debug("Invoke Event's ping before.");
 
         $this->pingBefore($event);
 
         // Running the before-callbacks
-        $event->outputStream = $this->invoke($event->beforeCallbacks());
+        $beforeCallbacksOutput = $this->invoke($event->beforeCallbacks());
+        $event->outputStream = $beforeCallbacksOutput;
+
+        // With output_realtime on, the output goes to its destination while the
+        // task runs, instead of once it finishes.
+        $realtimeOutput = $this->openRealtimeOutput($event);
+        if (null !== $realtimeOutput) {
+            $this->realtimeOutputs[\spl_object_id($event)] = $realtimeOutput;
+            $event->setRealtimeCallback($realtimeOutput->write(...));
+            $realtimeOutput->write(SymfonyProcess::OUT, $beforeCallbacksOutput);
+        }
+
         $event->start();
     }
 
@@ -131,7 +135,10 @@ class EventRunner
                         $runStatus = '<info>success</info>';
 
                         $event->outputStream .= $event->wholeOutput();
-                        $event->outputStream .= $this->invoke($event->afterCallbacks());
+                        $afterCallbacksOutput = $this->invoke($event->afterCallbacks());
+                        $event->outputStream .= $afterCallbacksOutput;
+                        $this->realtimeOutput($event)
+                            ?->write(SymfonyProcess::OUT, $afterCallbacksOutput);
 
                         $this->handleOutput($event);
                     } else {
@@ -149,8 +156,7 @@ class EventRunner
                     $this->consoleLogger
                         ->debug("Task <info>{$id}</info> status: {$runStatus}.");
 
-                    // Close any realtime file stream opened for this event.
-                    $this->closeRealtimeStream($event);
+                    unset($this->realtimeOutputs[\spl_object_id($event)]);
 
                     // Dismiss the event if it's finished
                     $schedule->dismissEvent($eventKey);
@@ -194,12 +200,9 @@ class EventRunner
 
     protected function handleOutput(Event $event): void
     {
-        // In realtime mode the task's output has already been streamed, as it
-        // was produced, to its resolved destination (per-event file, global log
-        // file, or the console). The end-of-job framed emission to that same
-        // destination is replaced by the live stream, so it is skipped here.
-        // email_output is additive and still sends from the retained buffer.
-        if ($this->realtimeOutputEnabled()) {
+        // The output already went to its destination while the task ran;
+        // email_output still sends all of it.
+        if (null !== $this->realtimeOutput($event)) {
             $this->emailOutput($event);
 
             return;
@@ -237,15 +240,14 @@ class EventRunner
         $emailErrors = $this->configuration
             ->get('email_errors')
         ;
+        // Output that went to the console while the task ran is not repeated.
+        $outputOnConsole = true === $this->realtimeOutput($event)?->isConsole();
 
         if ($logErrors) {
             $this->logger()
                 ->error($this->formatEventError($event))
             ;
-        } elseif (!$this->realtimeOutputEnabled()) {
-            // Without log_errors, a failed task's output is written straight to
-            // the runner's console here. In realtime mode that output already
-            // streamed live, so suppress this write to avoid duplicating it.
+        } elseif (!$outputOnConsole) {
             $output = $event->wholeOutput();
 
             $this->output
@@ -358,94 +360,54 @@ class EventRunner
         return $this->logger;
     }
 
-    /** Whether realtime output streaming is enabled via configuration. */
-    private function realtimeOutputEnabled(): bool
-    {
-        return (bool) $this->configuration
-            ->get('output_realtime')
-        ;
-    }
-
     /**
-     * Build a sink that writes each output chunk to the event's resolved output
-     * destination as it is produced. When the destination is a file/stream path
-     * (a per-event `sendOutputTo()` target or the global `output_log_file`), the
-     * raw chunks are appended to that path. Otherwise output is written to the
-     * runner console, with standard output going to the main stream and error
-     * output to the error stream (when available). Chunks are written raw and
-     * without an added newline so task output is forwarded verbatim.
-     *
-     * @return \Closure(string, string):void
+     * Opens the destination handleOutput() writes the event's output to, so
+     * the output can go there while the task runs. Returns null, leaving the
+     * output to be handled when the task finishes, when output_realtime is
+     * off, when the output is not kept or goes to a custom logger, and when
+     * its log file cannot be opened.
      */
-    private function createRealtimeCallback(Event $event): \Closure
+    private function openRealtimeOutput(Event $event): ?RealtimeOutput
     {
-        $path = $this->realtimeStreamPath($event);
-        if (null !== $path) {
-            $stream = @\fopen($path, 'ab');
-            if (false !== $stream) {
-                $this->realtimeStreams[\spl_object_id($event)] = $stream;
-
-                return static function (string $type, string $content) use ($stream): void {
-                    \fwrite($stream, $content);
-                };
-            }
-        }
-
-        $output = $this->output;
-        if (null === $output) {
-            return static function (): void {};
-        }
-
-        $errorOutput = $output instanceof ConsoleOutputInterface
-            ? $output->getErrorOutput()
-            : $output
-        ;
-
-        return static function (string $type, string $content) use ($output, $errorOutput): void {
-            $stream = SymfonyProcess::ERR === $type
-                ? $errorOutput
-                : $output
-            ;
-            $stream->write($content, false, OutputInterface::OUTPUT_RAW);
-        };
-    }
-
-    /**
-     * Resolve the file/stream path a task's realtime output should be streamed
-     * to, mirroring the success-path routing precedence: a dedicated per-event
-     * output file first, then the global output log file. Returns null when the
-     * output is not directed at a file/stream and should go to the console.
-     */
-    private function realtimeStreamPath(Event $event): ?string
-    {
-        if (!$event->nullOutput()) {
-            return $event->output;
+        if (!(bool) $this->configuration->get('output_realtime')) {
+            return null;
         }
 
         $logOutput = (bool) $this->configuration
             ->get('log_output')
         ;
-        if ($logOutput) {
-            $logFile = $this->configuration
-                ->get('output_log_file')
+        if ($event->nullOutput() && !$logOutput) {
+            return null === $this->output
+                ? null
+                : RealtimeOutput::toConsole($this->output)
             ;
-            if (\is_string($logFile) && '' !== $logFile) {
-                return $logFile;
-            }
         }
 
-        return null;
+        // Otherwise the output goes to the output logger, which keeps it only
+        // with log_output on. Crunz's own logger writes it to a file; any
+        // other logger receives it when the task finishes.
+        $loggerFactory = $this->configuration
+            ->get('logger_factory')
+        ;
+        $logFile = $event->nullOutput()
+            ? $this->configuration->get('output_log_file')
+            : $event->output
+        ;
+        if (
+            !$logOutput
+            || !\is_string($loggerFactory)
+            || !\is_a($loggerFactory, PsrStreamLoggerFactory::class, true)
+            || !\is_string($logFile)
+            || '' === $logFile
+        ) {
+            return null;
+        }
+
+        return RealtimeOutput::toFile($logFile);
     }
 
-    /** Close and forget any realtime stream opened for the given event. */
-    private function closeRealtimeStream(Event $event): void
+    private function realtimeOutput(Event $event): ?RealtimeOutput
     {
-        $id = \spl_object_id($event);
-        if (!isset($this->realtimeStreams[$id])) {
-            return;
-        }
-
-        \fclose($this->realtimeStreams[$id]);
-        unset($this->realtimeStreams[$id]);
+        return $this->realtimeOutputs[\spl_object_id($event)] ?? null;
     }
 }
