@@ -6,11 +6,14 @@ namespace Crunz;
 
 use Crunz\Application\Service\ConfigurationInterface;
 use Crunz\HttpClient\HttpClientInterface;
+use Crunz\Infrastructure\Psr\Logger\PsrStreamLoggerFactory;
 use Crunz\Logger\ConsoleLoggerInterface;
 use Crunz\Logger\Logger;
 use Crunz\Logger\LoggerFactory;
+use Crunz\Output\RealtimeOutput;
 use Crunz\Pinger\PingableInterface;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Process\Process as SymfonyProcess;
 
 class EventRunner
 {
@@ -19,6 +22,13 @@ class EventRunner
     /** @var Logger|null */
     protected $logger;
     private ?OutputInterface $output = null;
+    /**
+     * Where each running event's output is written while the task runs, keyed
+     * by the event's object id. Empty unless output_realtime is on.
+     *
+     * @var array<int,RealtimeOutput>
+     */
+    private array $realtimeOutputs = [];
 
     public function __construct(
         protected Invoker $invoker,
@@ -81,7 +91,18 @@ class EventRunner
         $this->pingBefore($event);
 
         // Running the before-callbacks
-        $event->outputStream = $this->invoke($event->beforeCallbacks());
+        $beforeCallbacksOutput = $this->invoke($event->beforeCallbacks());
+        $event->outputStream = $beforeCallbacksOutput;
+
+        // With output_realtime on, the output goes to its destination while the
+        // task runs, instead of once it finishes.
+        $realtimeOutput = $this->openRealtimeOutput($event);
+        if (null !== $realtimeOutput) {
+            $this->realtimeOutputs[\spl_object_id($event)] = $realtimeOutput;
+            $event->setRealtimeCallback($realtimeOutput->write(...));
+            $realtimeOutput->write(SymfonyProcess::OUT, $beforeCallbacksOutput);
+        }
+
         $event->start();
     }
 
@@ -114,11 +135,19 @@ class EventRunner
                         $runStatus = '<info>success</info>';
 
                         $event->outputStream .= $event->wholeOutput();
-                        $event->outputStream .= $this->invoke($event->afterCallbacks());
+                        $afterCallbacksOutput = $this->invoke($event->afterCallbacks());
+                        $event->outputStream .= $afterCallbacksOutput;
+                        $realtimeOutput = $this->realtimeOutput($event);
+                        $realtimeOutput?->write(SymfonyProcess::OUT, $afterCallbacksOutput);
+                        // The last line, which may have no line break.
+                        $realtimeOutput?->flush();
 
                         $this->handleOutput($event);
                     } else {
                         $runStatus = '<error>fail</error>';
+
+                        // The last line, which may have no line break.
+                        $this->realtimeOutput($event)?->flush();
 
                         // Invoke error callbacks
                         $this->invoke($event->errorCallbacks());
@@ -131,6 +160,8 @@ class EventRunner
 
                     $this->consoleLogger
                         ->debug("Task <info>{$id}</info> status: {$runStatus}.");
+
+                    unset($this->realtimeOutputs[\spl_object_id($event)]);
 
                     // Dismiss the event if it's finished
                     $schedule->dismissEvent($eventKey);
@@ -174,6 +205,14 @@ class EventRunner
 
     protected function handleOutput(Event $event): void
     {
+        // The output already went to its destination while the task ran;
+        // email_output still sends all of it.
+        if (null !== $this->realtimeOutput($event)) {
+            $this->emailOutput($event);
+
+            return;
+        }
+
         $logged = false;
         $logOutput = $this->configuration
             ->get('log_output')
@@ -195,15 +234,7 @@ class EventRunner
             $this->display($event->getOutputStream());
         }
 
-        $emailOutput = $this->configuration
-            ->get('email_output')
-        ;
-        if ($emailOutput && !empty($event->getOutputStream())) {
-            $this->mailer->send(
-                'Crunz: output for event: ' . ($event->description ?? $event->getId()),
-                $this->formatEventOutput($event)
-            );
-        }
+        $this->emailOutput($event);
     }
 
     protected function handleError(Event $event): void
@@ -214,12 +245,14 @@ class EventRunner
         $emailErrors = $this->configuration
             ->get('email_errors')
         ;
+        // Output that went to the console while the task ran is not repeated.
+        $outputOnConsole = true === $this->realtimeOutput($event)?->isConsole();
 
         if ($logErrors) {
             $this->logger()
                 ->error($this->formatEventError($event))
             ;
-        } else {
+        } elseif (!$outputOnConsole) {
             $output = $event->wholeOutput();
 
             $this->output
@@ -269,6 +302,26 @@ class EventRunner
         ;
     }
 
+    /**
+     * Email the event's output when email_output is enabled.
+     *
+     * Kept separate from the logging/display logic so it can run unchanged in
+     * realtime mode, where the live stream replaces the end-of-job logging but
+     * the retained buffer is still emailed.
+     */
+    private function emailOutput(Event $event): void
+    {
+        $emailOutput = $this->configuration
+            ->get('email_output')
+        ;
+        if ($emailOutput && !empty($event->getOutputStream())) {
+            $this->mailer->send(
+                'Crunz: output for event: ' . ($event->description ?? $event->getId()),
+                $this->formatEventOutput($event)
+            );
+        }
+    }
+
     private function pingBefore(PingableInterface $schedule): void
     {
         if (!$schedule->hasPingBefore()) {
@@ -310,5 +363,56 @@ class EventRunner
         }
 
         return $this->logger;
+    }
+
+    /**
+     * Opens the destination handleOutput() writes the event's output to, so
+     * the output can go there while the task runs. Returns null, leaving the
+     * output to be handled when the task finishes, when output_realtime is
+     * off, when the output is not kept or goes to a custom logger, and when
+     * its log file cannot be opened.
+     */
+    private function openRealtimeOutput(Event $event): ?RealtimeOutput
+    {
+        if (!(bool) $this->configuration->get('output_realtime')) {
+            return null;
+        }
+
+        $logOutput = (bool) $this->configuration
+            ->get('log_output')
+        ;
+        if ($event->nullOutput() && !$logOutput) {
+            return null === $this->output
+                ? null
+                : RealtimeOutput::toConsole($this->output)
+            ;
+        }
+
+        // Otherwise the output goes to the output logger, which keeps it only
+        // with log_output on. Crunz's own logger writes it to a file; any
+        // other logger receives it when the task finishes.
+        $loggerFactory = $this->configuration
+            ->get('logger_factory')
+        ;
+        $logFile = $event->nullOutput()
+            ? $this->configuration->get('output_log_file')
+            : $event->output
+        ;
+        if (
+            !$logOutput
+            || !\is_string($loggerFactory)
+            || !\is_a($loggerFactory, PsrStreamLoggerFactory::class, true)
+            || !\is_string($logFile)
+            || '' === $logFile
+        ) {
+            return null;
+        }
+
+        return RealtimeOutput::toFile($logFile);
+    }
+
+    private function realtimeOutput(Event $event): ?RealtimeOutput
+    {
+        return $this->realtimeOutputs[\spl_object_id($event)] ?? null;
     }
 }

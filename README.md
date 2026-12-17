@@ -555,6 +555,38 @@ Method `appendOutputTo()` **appends** the output to the specified file. To overr
 
 It is also possible to send the errors as emails to a group of recipients by setting `email_output` and `mailer` settings in the configuration file.
 
+## Realtime Output
+
+By default, Crunz keeps a task's output in memory and writes it when the task finishes, so the output of a long-running task (for example a worker that polls a queue in a loop) stays hidden until the task ends. To write each task's output while the task runs, set `output_realtime` to `true`:
+
+```yaml
+# Configuration settings
+
+## ...
+output_realtime: true
+## ...
+```
+
+The output goes where it would go when the task finishes:
+
+- to the console when `log_output` is `false` and the task has no output file: the task's standard output to Crunz's standard output, and its standard error to Crunz's standard error;
+- when `log_output` is `true`, to the task's own file from `sendOutputTo()` or `appendOutputTo()`, or else to `output_log_file`.
+
+Crunz writes the output exactly as the task prints it, without the `[date] crunz.INFO: ...` record, and writes no record when the task finishes, so the output appears once. Output from `before()` and `then()` callbacks goes there too, before and after the task's output.
+
+Everything else works as before: `email_output` and `email_errors` still send the complete output when the task finishes, `log_errors` still writes failures to `errors_log_file`, and without `log_errors` a failed task's output is still printed to the console, unless it already went there while the task ran, directly or through a log file named `php://stdout`, `php://stderr` or `php://output`.
+
+Two cases keep the usual behavior, as if `output_realtime` were `false`: output that goes to a custom `logger_factory`, which receives whole records when the task finishes, and output whose log file cannot be opened, so the logger reports the error as usual.
+
+> Notes:
+>
+> - The output arrives a line at a time as the task writes it, and Crunz checks for it four times a second. A last line without a line break is written when the task finishes. A program that buffers its output when it is not writing to a terminal, such as Python without `-u`, still sends it in blocks.
+> - Crunz still keeps the output in memory until the task finishes, for the emails and the error log.
+> - Crunz opens the log file for each write, so a log file that is rotated while a task runs is created again.
+> - Crunz writes whole lines, so when tasks that run at the same time share a destination, their lines alternate but one task's line is never cut by another's output.
+> - On the console, the task's standard error goes to Crunz's standard error, while without `output_realtime` Crunz prints both to its standard output. A cron line that redirects only standard output, such as `>> /var/log/crunz.log`, needs `2>&1` to keep both in the file.
+> - A failed task's output stays where it was written while the task ran. With `log_errors`, it also goes to `errors_log_file`, so it appears twice when both end up in the same place, such as a container log that collects both standard output and standard error. To keep a single copy there, set `log_errors` to `false`.
+
 ## Error Handling
 
 Crunz makes error handling easy by logging and also allowing you add a set of callbacks in case of an error.
@@ -860,6 +892,14 @@ errors_log_file:
 # null output.
 # Set this to true if you want to keep the outputs
 log_output: false
+
+# By default a task's output is kept in memory and written when the task
+# finishes. Set this to true to write it while the task runs, to the same
+# place: the console, or with log_output the task's own file or
+# output_log_file. It is written as the task prints it, without the
+# "[date] crunz.INFO:" record. Output that goes to a custom logger_factory
+# is still written when the task finishes.
+output_realtime: false
 
 # This is the absolute path to the global output log file
 # The events which have dedicated log files (defined with them), won't be

@@ -34,6 +34,14 @@ errors_log_file: ~
 # Set this to true if you want to keep the outputs
 log_output: false
 
+# By default a task's output is kept in memory and written when the task
+# finishes. Set this to true to write it while the task runs, to the same
+# place: the console, or with log_output the task's own file or
+# output_log_file. It is written as the task prints it, without the
+# "[date] crunz.INFO:" record. Output that goes to a custom logger_factory
+# is still written when the task finishes.
+output_realtime: false
+
 # This is the absolute path to the global output log file
 # The events which have dedicated log files (defined with them), won't be
 # logged to this file though.

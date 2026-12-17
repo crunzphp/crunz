@@ -171,6 +171,12 @@ class Event implements PingableInterface
     private ?LockFactory $lockFactory = null;
     /** @var string[] */
     private array $wholeOutput = [];
+    /**
+     * Receives each chunk of output as the process produces it.
+     *
+     * @var (\Closure(string, string): void)|null
+     */
+    private ?\Closure $realtimeCallback = null;
     /** @var Lock */
     private $lock;
     /** @var \Closure[] */
@@ -296,6 +302,19 @@ class Event implements PingableInterface
     }
 
     /**
+     * Sets a callback that receives each chunk of output as the process
+     * produces it, with its type (Process::OUT or Process::ERR).
+     *
+     * @internal used by the event runner for the output_realtime option
+     *
+     * @param (\Closure(string, string): void)|null $callback
+     */
+    public function setRealtimeCallback(?\Closure $callback): void
+    {
+        $this->realtimeCallback = $callback;
+    }
+
+    /**
      * Start the event execution.
      *
      * @return int
@@ -309,6 +328,10 @@ class Event implements PingableInterface
         $this->getProcess()->start(
             function ($type, $content): void {
                 $this->wholeOutput[] = $content;
+
+                if (null !== $this->realtimeCallback) {
+                    ($this->realtimeCallback)($type, $content);
+                }
             }
         );
 
