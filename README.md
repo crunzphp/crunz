@@ -580,10 +580,10 @@ Two cases keep the usual behavior, as if `output_realtime` were `false`: output 
 
 > Notes:
 >
-> - The output arrives as the task writes it, and Crunz checks for it four times a second. A program that buffers its output when it is not writing to a terminal, such as Python without `-u`, still sends it in blocks.
+> - The output arrives a line at a time as the task writes it, and Crunz checks for it four times a second. A last line without a line break is written when the task finishes. A program that buffers its output when it is not writing to a terminal, such as Python without `-u`, still sends it in blocks.
 > - Crunz still keeps the output in memory until the task finishes, for the emails and the error log.
 > - Crunz opens the log file for each write, so a log file that is rotated while a task runs is created again.
-> - The output of tasks that run at the same time and share a destination can interleave.
+> - Crunz writes whole lines, so when tasks that run at the same time share a destination, their lines alternate but one task's line is never cut by another's output.
 > - On the console, the task's standard error goes to Crunz's standard error, while without `output_realtime` Crunz prints both to its standard output. A cron line that redirects only standard output, such as `>> /var/log/crunz.log`, needs `2>&1` to keep both in the file.
 > - A failed task's output stays where it was written while the task ran. With `log_errors`, it also goes to `errors_log_file`, so it appears twice when both end up in the same place, such as a container log that collects both standard output and standard error. To keep a single copy there, set `log_errors` to `false`.
 

@@ -137,12 +137,17 @@ class EventRunner
                         $event->outputStream .= $event->wholeOutput();
                         $afterCallbacksOutput = $this->invoke($event->afterCallbacks());
                         $event->outputStream .= $afterCallbacksOutput;
-                        $this->realtimeOutput($event)
-                            ?->write(SymfonyProcess::OUT, $afterCallbacksOutput);
+                        $realtimeOutput = $this->realtimeOutput($event);
+                        $realtimeOutput?->write(SymfonyProcess::OUT, $afterCallbacksOutput);
+                        // The last line, which may have no line break.
+                        $realtimeOutput?->flush();
 
                         $this->handleOutput($event);
                     } else {
                         $runStatus = '<error>fail</error>';
+
+                        // The last line, which may have no line break.
+                        $this->realtimeOutput($event)?->flush();
 
                         // Invoke error callbacks
                         $this->invoke($event->errorCallbacks());

@@ -408,8 +408,8 @@ final class EventRunnerTest extends TestCase
 
     public function test_realtime_output_follows_a_rotated_log_file(): void
     {
-        // The task waits until its first output is in the log file, then moves
-        // the file away as logrotate does. Its next output goes to a new file.
+        // The task waits until its first line is in the log file, then moves
+        // the file away as logrotate does. Its next line goes to a new file.
         // Windows cannot rename a file that is open, so the task retries the
         // move until Crunz has closed the file after writing.
         $logFile = \tempnam(\sys_get_temp_dir(), 'crunz_rt_rotate_');
@@ -422,14 +422,14 @@ final class EventRunnerTest extends TestCase
                 <<<'PHP'
                     <?php
                     $logFile = $argv[1];
-                    echo 'FIRST';
-                    for ($i = 0; $i < 500 && 'FIRST' !== \file_get_contents($logFile); ++$i) {
+                    echo "FIRST\n";
+                    for ($i = 0; $i < 500 && "FIRST\n" !== \file_get_contents($logFile); ++$i) {
                         \usleep(10000);
                     }
                     for ($i = 0; $i < 500 && !@\rename($logFile, "{$logFile}.1"); ++$i) {
                         \usleep(10000);
                     }
-                    echo 'SECOND';
+                    echo "SECOND\n";
                     PHP
             );
 
@@ -451,8 +451,8 @@ final class EventRunnerTest extends TestCase
 
             $eventRunner->handle(new BufferedOutput(), [$schedule]);
 
-            self::assertSame('FIRST', \file_get_contents("{$logFile}.1"));
-            self::assertSame('SECOND', \file_get_contents($logFile));
+            self::assertSame("FIRST\n", \file_get_contents("{$logFile}.1"));
+            self::assertSame("SECOND\n", \file_get_contents($logFile));
         } finally {
             @\unlink($logFile);
             @\unlink("{$logFile}.1");
