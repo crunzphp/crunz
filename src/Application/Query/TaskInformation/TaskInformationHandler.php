@@ -54,6 +54,8 @@ final class TaskInformationHandler
         $eventTimezone = $eventProperties['timezone'];
         if (\is_string($eventTimezone)) {
             $eventTimezone = new \DateTimeZone($eventTimezone);
+        }
+        if ($eventTimezone instanceof \DateTimeZone) {
             $nextRunTimezone = $eventTimezone;
         }
 

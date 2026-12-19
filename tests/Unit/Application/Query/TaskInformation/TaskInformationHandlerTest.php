@@ -110,6 +110,42 @@ final class TaskInformationHandlerTest extends TestCase
         ];
     }
 
+    /**
+     * @test
+     *
+     * @dataProvider eventTimeZoneProvider
+     */
+    public function next_runs_are_calculated_in_event_timezone(\DateTimeZone|string $eventTimeZone): void
+    {
+        $event = new Event('1', 'php -i');
+        $event
+            ->cron('0 9 * * *')
+            ->timezone($eventTimeZone)
+        ;
+        $taskInformationHandler = $this->createHandler($event, new \DateTimeZone('UTC'));
+        $taskInformation = $taskInformationHandler->handle(
+            new TaskInformation(
+                TaskNumber::fromString('1')
+            )
+        );
+
+        $nextRuns = $taskInformation->nextRuns();
+
+        self::assertCount(5, $nextRuns);
+        foreach ($nextRuns as $nextRun) {
+            self::assertSame('Pacific/Auckland', $nextRun->getTimezone()->getName());
+            self::assertSame('09:00', $nextRun->format('H:i'));
+        }
+    }
+
+    /** @return iterable<string, array{\DateTimeZone|string}> */
+    public static function eventTimeZoneProvider(): iterable
+    {
+        yield 'timezone object' => [new \DateTimeZone('Pacific/Auckland')];
+
+        yield 'timezone name' => ['Pacific/Auckland'];
+    }
+
     private function createHandler(Event $event, \DateTimeZone $comparisonsTimeZone): TaskInformationHandler
     {
         $taskCollectionMock = new FakeTaskCollection();
